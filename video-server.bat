@@ -52,8 +52,10 @@ if (-not $identity.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrat
     try {
         # Elevating cmd.exe, not the .bat: ShellExecute silently declines the
         # runas verb on a batch file. "call" keeps cmd from mangling the quotes.
+        # /k rather than /c: with /c the window closes the instant the server
+        # exits, so a crash leaves nothing on screen to read.
         Start-Process -FilePath $env:ComSpec -Verb RunAs `
-            -ArgumentList '/c', "call `"$env:TVAPP_SELF`" `"$root`" $port"
+            -ArgumentList '/k', "call `"$env:TVAPP_SELF`" `"$root`" $port"
     } catch {
         Write-Host 'Administrator rights are needed to serve the TV. Start again and accept the prompt.' -ForegroundColor Red
         exit 1
@@ -169,6 +171,19 @@ function Send-File($context, [IO.FileInfo]$file) {
             $count -= $read
         }
     } finally { $stream.Dispose(); $response.Close() }
+}
+
+# HttpListener serves from HTTP.sys, the kernel driver running as System, not
+# from powershell.exe. Windows only offers its "allow this app through the
+# firewall" prompt for user-mode processes, so that prompt never appears and no
+# rule is ever created: on a Public network the TV's requests are dropped while
+# loopback still answers, which looks exactly like a dead server. Open the port
+# here, where the script is already elevated. LocalSubnet keeps it to the LAN.
+$rule = "TVApp video server $port"
+if (-not (Get-NetFirewallRule -DisplayName $rule -ErrorAction SilentlyContinue)) {
+    New-NetFirewallRule -DisplayName $rule -Direction Inbound -Action Allow `
+        -Protocol TCP -LocalPort $port -Profile Any -RemoteAddress LocalSubnet | Out-Null
+    Write-Host "Opened TCP $port in Windows Firewall." -ForegroundColor Cyan
 }
 
 $listener = New-Object Net.HttpListener
